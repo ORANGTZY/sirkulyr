@@ -1,0 +1,150 @@
+{
+  "family": "sirkulyr-polyglot-task",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "cpu": "2048",
+  "memory": "4096",
+  "executionRoleArn": "arn:aws:iam::${AWS_ACCOUNT_ID}:role/sirkulyr-ecs-execution-role",
+  "taskRoleArn": "arn:aws:iam::${AWS_ACCOUNT_ID}:role/sirkulyr-ecs-task-role",
+  "containerDefinitions": [
+    {
+      "name": "backend",
+      "image": "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/sirkulyr-backend:${IMAGE_TAG}",
+      "essential": true,
+      "user": "10001:10001",
+      "portMappings": [
+        {
+          "containerPort": 8000,
+          "protocol": "tcp"
+        }
+      ],
+      "environment": [
+        { "name": "POSTGRES_HOST", "value": "${RDS_POSTGRES_ENDPOINT}" },
+        { "name": "POSTGRES_PORT", "value": "5432" },
+        { "name": "POSTGRES_DB", "value": "sirkulyr" },
+        { "name": "SIRKULYR_RO_USER", "value": "sirkulyr_readonly" },
+        { "name": "POSTGRES_USER", "value": "sirkulyr_admin" },
+        { "name": "GEMINI_MODEL", "value": "gemini-3.5-flash" },
+        { "name": "RAG_PROMPT_VERSION", "value": "v2" },
+        { "name": "VERIFY_ARTIFACT_SHA256", "value": "true" },
+        { "name": "ENABLE_MLFLOW_TRACING", "value": "false" }
+      ],
+      "secrets": [
+        {
+          "name": "SIRKULYR_RO_PASSWORD",
+          "valueFrom": "arn:aws:secretsmanager:${AWS_REGION}:${AWS_ACCOUNT_ID}:secret:sirkulyr/ro_db_password"
+        },
+        {
+          "name": "POSTGRES_PASSWORD",
+          "valueFrom": "arn:aws:secretsmanager:${AWS_REGION}:${AWS_ACCOUNT_ID}:secret:sirkulyr/admin_db_password"
+        },
+        {
+          "name": "INTERNAL_BACKEND_TOKEN",
+          "valueFrom": "arn:aws:secretsmanager:${AWS_REGION}:${AWS_ACCOUNT_ID}:secret:sirkulyr/internal_backend_token"
+        },
+        {
+          "name": "GEMINI_API_KEY",
+          "valueFrom": "arn:aws:secretsmanager:${AWS_REGION}:${AWS_ACCOUNT_ID}:secret:sirkulyr/gemini_api_key"
+        }
+      ],
+      "healthCheck": {
+        "command": [
+          "CMD-SHELL",
+          "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)\""
+        ],
+        "interval": 15,
+        "timeout": 5,
+        "retries": 4,
+        "startPeriod": 25
+      },
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/sirkulyr",
+          "awslogs-region": "${AWS_REGION}",
+          "awslogs-stream-prefix": "backend"
+        }
+      }
+    },
+    {
+      "name": "go-gateway",
+      "image": "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/sirkulyr-go-gateway:${IMAGE_TAG}",
+      "essential": true,
+      "user": "10001:10001",
+      "readonlyRootFilesystem": true,
+      "dependsOn": [
+        {
+          "containerName": "backend",
+          "condition": "HEALTHY"
+        }
+      ],
+      "portMappings": [
+        {
+          "containerPort": 8080,
+          "protocol": "tcp"
+        }
+      ],
+      "environment": [
+        { "name": "GATEWAY_PORT", "value": "8080" },
+        { "name": "BACKEND_URL", "value": "http://127.0.0.1:8000" },
+        { "name": "GATEWAY_RATE_LIMIT_RPS", "value": "50" },
+        { "name": "GATEWAY_RATE_LIMIT_BURST", "value": "100" },
+        { "name": "GATEWAY_WORKER_COUNT", "value": "16" }
+      ],
+      "secrets": [
+        {
+          "name": "GATEWAY_API_KEY",
+          "valueFrom": "arn:aws:secretsmanager:${AWS_REGION}:${AWS_ACCOUNT_ID}:secret:sirkulyr/gateway_api_key"
+        },
+        {
+          "name": "INTERNAL_BACKEND_TOKEN",
+          "valueFrom": "arn:aws:secretsmanager:${AWS_REGION}:${AWS_ACCOUNT_ID}:secret:sirkulyr/internal_backend_token"
+        }
+      ],
+      "healthCheck": {
+        "command": ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health || exit 1"],
+        "interval": 15,
+        "timeout": 4,
+        "retries": 3,
+        "startPeriod": 10
+      },
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/sirkulyr",
+          "awslogs-region": "${AWS_REGION}",
+          "awslogs-stream-prefix": "go-gateway"
+        }
+      }
+    },
+    {
+      "name": "frontend",
+      "image": "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/sirkulyr-frontend:${IMAGE_TAG}",
+      "essential": true,
+      "user": "101:101",
+      "dependsOn": [
+        {
+          "containerName": "go-gateway",
+          "condition": "HEALTHY"
+        }
+      ],
+      "portMappings": [
+        {
+          "containerPort": 8081,
+          "protocol": "tcp"
+        }
+      ],
+      "environment": [
+        { "name": "GATEWAY_UPSTREAM", "value": "http://127.0.0.1:8080" }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/sirkulyr",
+          "awslogs-region": "${AWS_REGION}",
+          "awslogs-stream-prefix": "frontend"
+        }
+      }
+    }
+  ]
+}

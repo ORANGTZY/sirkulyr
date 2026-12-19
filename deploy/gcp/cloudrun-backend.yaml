@@ -1,0 +1,79 @@
+# GCP Cloud Run Service Manifest — Sirkulyr FastAPI Inference & RAG Backend
+# Restricted to `internal` ingress so external clients MUST traverse the Go Gateway.
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: sirkulyr-backend
+  annotations:
+    run.googleapis.com/ingress: internal
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "1"
+        autoscaling.knative.dev/maxScale: "6"
+        run.googleapis.com/cpu-throttling: "false"
+    spec:
+      containerConcurrency: 16
+      timeoutSeconds: 60
+      serviceAccountName: sirkulyr-backend-sa@${GCP_PROJECT_ID}.iam.gserviceaccount.com
+      containers:
+        - image: ${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/sirkulyr/backend:${IMAGE_TAG}
+          ports:
+            - name: http1
+              containerPort: 8000
+          env:
+            - name: POSTGRES_HOST
+              value: "${CLOUD_SQL_PRIVATE_IP}"
+            - name: POSTGRES_PORT
+              value: "5432"
+            - name: POSTGRES_DB
+              value: "sirkulyr"
+            - name: SIRKULYR_RO_USER
+              value: "sirkulyr_readonly"
+            - name: GEMINI_MODEL
+              value: "gemini-3.5-flash"
+            - name: RAG_PROMPT_VERSION
+              value: "v2"
+            - name: VERIFY_ARTIFACT_SHA256
+              value: "true"
+            - name: ENABLE_MLFLOW_TRACING
+              value: "false"
+            - name: SIRKULYR_RO_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sirkulyr-ro-db-password
+                  key: latest
+            - name: POSTGRES_USER
+              value: "sirkulyr_admin"
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: sirkulyr-admin-db-password
+                  key: latest
+            - name: INTERNAL_BACKEND_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: sirkulyr-internal-backend-token
+                  key: latest
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: sirkulyr-gemini-api-key
+                  key: latest
+          resources:
+            limits:
+              cpu: "2"
+              memory: "2Gi"
+          startupProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            periodSeconds: 20

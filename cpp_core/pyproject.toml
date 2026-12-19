@@ -1,0 +1,10 @@
+[build-system]
+requires = ["setuptools>=68", "wheel", "pybind11>=2.12"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sirkulyr-core"
+version = "0.1.0"
+description = "Sirkulyr C++ core: coolant thermodynamics and hard-rule pre-filter (pybind11)"
+requires-python = ">=3.9"
+dependencies = ["numpy>=1.26"]

@@ -1,0 +1,5 @@
+outs:
+- md5: 3bc28da2fbc4b9f968828b0119478ca3
+  size: 27603972
+  hash: md5
+  path: cdu_telemetry.csv

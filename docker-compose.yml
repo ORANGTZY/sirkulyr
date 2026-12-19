@@ -1,0 +1,136 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: sirkulyr-postgres
+    restart: unless-stopped
+    environment:
+      # `:?` aborts startup if the variable is missing -> no insecure defaults.
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    ports:
+      # Localhost-only exposure: never published on 0.0.0.0
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./data/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v3.18.1
+    container_name: sirkulyr-mlflow
+    restart: unless-stopped
+    command: >
+      mlflow server
+      --host 0.0.0.0 --port 5000
+      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --artifacts-destination /mlflow/mlartifacts
+      --serve-artifacts
+      --allowed-hosts "127.0.0.1:5000,localhost:5000,mlflow:5000"
+    ports:
+      - "127.0.0.1:5000:5000"
+    volumes:
+      - mlflow_data:/mlflow
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request as u; u.urlopen('http://127.0.0.1:5000/health')\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: sirkulyr-backend:phase4
+    container_name: sirkulyr-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      SIRKULYR_RO_USER: ${SIRKULYR_RO_USER:-sirkulyr_readonly}
+      SIRKULYR_RO_PASSWORD: ${SIRKULYR_RO_PASSWORD:?set SIRKULYR_RO_PASSWORD in .env}
+      INTERNAL_BACKEND_TOKEN: ${INTERNAL_BACKEND_TOKEN:?set INTERNAL_BACKEND_TOKEN in .env}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:8501,http://127.0.0.1:3000,http://127.0.0.1:8501}
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-sentence-transformers/all-MiniLM-L6-v2}
+      RAG_PROMPT_VERSION: ${RAG_PROMPT_VERSION:-v2}
+      RAG_TOP_K: ${RAG_TOP_K:-6}
+      AGENT_MAX_ITERATIONS: ${AGENT_MAX_ITERATIONS:-6}
+      AGENT_TIMEOUT_SECONDS: ${AGENT_TIMEOUT_SECONDS:-45}
+      SIRKULYR_AGENT_USER: ${SIRKULYR_AGENT_USER:-sirkulyr_agent_writer}
+      SIRKULYR_AGENT_PASSWORD: ${SIRKULYR_AGENT_PASSWORD:-}
+      DATABASE_AGENT_URL: ${DATABASE_AGENT_URL:-}
+      AUTOMATION_WEBHOOK_URL: ${AUTOMATION_WEBHOOK_URL:-}
+      VERIFY_ARTIFACT_SHA256: "true"
+    ports:
+      # Localhost-only exposure (protected by X-Internal-Token)
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    security_opt:
+      - no-new-privileges:true
+
+  go_gateway:
+    build:
+      context: .
+      dockerfile: go_gateway/Dockerfile
+    image: sirkulyr-go-gateway:phase4
+    container_name: sirkulyr-gateway
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      GATEWAY_PORT: 8080
+      GATEWAY_API_KEY: ${GATEWAY_API_KEY:?set GATEWAY_API_KEY in .env}
+      INTERNAL_BACKEND_TOKEN: ${INTERNAL_BACKEND_TOKEN:?set INTERNAL_BACKEND_TOKEN in .env}
+      BACKEND_URL: ${BACKEND_URL:-http://backend:8000}
+      GATEWAY_RATE_LIMIT_RPS: ${GATEWAY_RATE_LIMIT_RPS:-50}
+      GATEWAY_RATE_LIMIT_BURST: ${GATEWAY_RATE_LIMIT_BURST:-100}
+      GATEWAY_WORKER_COUNT: ${GATEWAY_WORKER_COUNT:-16}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000,http://localhost:8501,http://127.0.0.1:3000,http://127.0.0.1:8501}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      AGENT_PROXY_TIMEOUT_SECONDS: ${AGENT_PROXY_TIMEOUT_SECONDS:-60}
+    ports:
+      # Localhost-only gateway exposure
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
+    security_opt:
+      - no-new-privileges:true
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    image: sirkulyr-frontend:phase5
+    container_name: sirkulyr-frontend
+    restart: unless-stopped
+    depends_on:
+      go_gateway:
+        condition: service_healthy
+    environment:
+      GATEWAY_UPSTREAM: http://go_gateway:8080
+    ports:
+      # Localhost-only dashboard exposure (non-root nginx listens on 8080 internally)
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:8080"
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  pgdata:
+  mlflow_data:

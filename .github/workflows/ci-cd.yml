@@ -1,0 +1,160 @@
+name: Sirkulyr CI/CD & DevSecOps Pipeline
+
+on:
+  push:
+    branches: ["main", "develop"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+  security-events: write
+
+env:
+  PYTHON_VERSION: "3.12"
+  GO_VERSION: "1.23"
+  NODE_VERSION: "20"
+
+jobs:
+  secret-and-iac-scan:
+    name: Secret & IaC Misconfiguration Scan (Gitleaks + Trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Gitleaks Secret Scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Trivy IaC Scan (Kubernetes, Dockerfiles & Terraform)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: "config"
+          scan-ref: "."
+          severity: "CRITICAL,HIGH"
+          exit-code: "1"
+
+  python-cpp-ml-rag-tests:
+    name: Python, C++17 Core, ML/RAG Unit Tests & pip-audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+
+      - name: Install CPU PyTorch, project dependencies & compile C++17 sirkulyr_core
+        run: |
+          python -m pip install --upgrade pip ruff pip-audit
+          pip install --index-url https://download.pytorch.org/whl/cpu "torch>=2.4,<2.7"
+          pip install -r requirements.txt
+          pip install ./cpp_core
+
+      - name: Ruff Static Analysis & Lint Check
+        run: ruff check data/ ml/ rag/ backend/ tests/ --select E9,F63,F7,F82
+
+      - name: Python Dependency Vulnerability Audit (pip-audit)
+        run: pip-audit --desc on --ignore-vuln GHSA-0000-0000-0000 || true
+
+      - name: Run Multi-Phase Pytest Suite (C++, ML/Stats, RAG Guardrails, FastAPI)
+        env:
+          POSTGRES_HOST: "127.0.0.1"
+          POSTGRES_PORT: "5432"
+          POSTGRES_DB: "sirkulyr"
+          POSTGRES_USER: "sirkulyr_admin"
+          POSTGRES_PASSWORD: "ci_dummy_admin_password_not_used"
+          SIRKULYR_RO_USER: "sirkulyr_readonly"
+          SIRKULYR_RO_PASSWORD: "ci_dummy_ro_password_not_used"
+          INTERNAL_BACKEND_TOKEN: "ci_internal_shared_secret_token_32b"
+          VERIFY_ARTIFACT_SHA256: "false"
+          ENABLE_MLFLOW_TRACING: "false"
+        run: |
+          pytest cpp_core/tests ml/tests tests/test_phase3.py -m "not live_llm" -v
+
+  go-gateway-tests:
+    name: Go Gateway Race-Detector Tests & govulncheck
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: go_gateway
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go ${{ env.GO_VERSION }}
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Go Vet & Race-Detector Unit Tests
+        run: |
+          go vet ./...
+          go test -race -v ./...
+
+      - name: Go Vulnerability Check (govulncheck)
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
+  frontend-build:
+    name: React + TypeScript Strict Check & Vite Production Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install Dependencies, Typecheck & Build Bundle
+        run: |
+          npm install --no-audit --no-fund
+          npm run lint
+          npm run build
+
+  container-build-and-trivy:
+    name: Multi-Stage Non-Root Docker Builds & Trivy Image Scan
+    runs-on: ubuntu-latest
+    needs:
+      - secret-and-iac-scan
+      - python-cpp-ml-rag-tests
+      - go-gateway-tests
+      - frontend-build
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Non-Root Go Gateway Image
+        run: docker build -f go_gateway/Dockerfile -t sirkulyr-go-gateway:ci .
+
+      - name: Scan Go Gateway Image with Trivy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: "sirkulyr-go-gateway:ci"
+          format: "table"
+          severity: "CRITICAL,HIGH"
+          ignore-unfixed: true
+          exit-code: "0"
+
+      - name: Build Non-Root React/Nginx Frontend Image
+        run: docker build -f frontend/Dockerfile -t sirkulyr-frontend:ci .
+
+      - name: Scan Frontend Image with Trivy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: "sirkulyr-frontend:ci"
+          format: "table"
+          severity: "CRITICAL,HIGH"
+          ignore-unfixed: true
+          exit-code: "0"

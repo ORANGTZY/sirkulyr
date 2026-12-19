@@ -1,0 +1,15 @@
+target-version = "py312"
+line-length = 120
+
+[lint]
+select = ["E4", "E7", "E9", "F", "B", "S102", "ASYNC"]
+ignore = ["E701", "E702", "E731", "B905"]
+
+[lint.flake8-bugbear]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Path"]
+
+[lint.per-file-ignores]
+"notebooks/*.ipynb" = ["F401"]
+"ml/train_xgb.py" = ["F841"]
+"ml/tests/test_stats_guardrails.py" = ["F401"]
+"rag/copilot.py" = ["F401"]

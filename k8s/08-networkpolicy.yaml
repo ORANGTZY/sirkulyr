@@ -1,0 +1,91 @@
+# Zero-Trust Microsegmentation for Sirkulyr Namespace:
+# 1. Default deny all unsolicited ingress traffic across pods.
+# 2. Frontend accepts HTTP on 8080.
+# 3. Go Gateway accepts HTTP on 8080 from Frontend & Ingress controllers.
+# 4. FastAPI Backend accepts HTTP on 8000 EXCLUSIVELY from Go Gateway pods (no direct bypass).
+# 5. PostgreSQL (5432) & MLflow (5000) accept traffic EXCLUSIVELY from FastAPI Backend pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: sirkulyr
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-frontend-ingress
+  namespace: sirkulyr
+spec:
+  podSelector:
+    matchLabels:
+      app: frontend
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-gateway-from-frontend
+  namespace: sirkulyr
+spec:
+  podSelector:
+    matchLabels:
+      app: go-gateway
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: frontend
+        - namespaceSelector: {}
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-backend-only-from-gateway
+  namespace: sirkulyr
+spec:
+  podSelector:
+    matchLabels:
+      app: backend
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: go-gateway
+      ports:
+        - protocol: TCP
+          port: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-data-plane-only-from-backend
+  namespace: sirkulyr
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values: ["postgres", "mlflow"]
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: backend
+      ports:
+        - protocol: TCP
+          port: 5432
+        - protocol: TCP
+          port: 5000

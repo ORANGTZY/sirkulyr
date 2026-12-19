@@ -1,0 +1,35 @@
+# Security: never send secrets or VCS/DVC stores into Docker build context
+.env
+.env.*
+*.pem
+*.key
+.git
+.github
+.dvc
+.dvc_storage
+
+# Large raw datasets & EDA notebooks (live in Postgres / DVC, not container images)
+data/raw/*.csv
+*.parquet
+notebooks
+tests
+cpp_core/build
+cpp_core/*.egg-info
+cpp_core/tests
+ml/tests
+ml/artifacts/*.csv
+ml/artifacts/*.png
+rag/eval/results
+
+# Python / Node / OS caches
+frontend/node_modules
+frontend/dist
+**/__pycache__
+**/*.py[cod]
+**/*.pyd
+**/*.so
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.vscode
+.idea

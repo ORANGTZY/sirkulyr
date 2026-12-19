@@ -1,0 +1,5 @@
+outs:
+- md5: bef9793e20a1e76b8a56705d71dce414
+  size: 791
+  hash: md5
+  path: gpu_racks.csv
